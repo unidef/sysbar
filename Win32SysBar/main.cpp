@@ -29,6 +29,7 @@
 #pragma comment(lib, "D2d1.lib")
 #pragma comment(lib, "Dwrite.lib")
 #pragma comment(lib, "Ole32.lib")
+#pragma comment(lib, "Winmm.lib")
 #pragma comment(lib, "Windowscodecs.lib")
 
 using Microsoft::WRL::ComPtr;
@@ -92,6 +93,7 @@ namespace
         std::wstring exeName;
         HICON icon = nullptr;
         ComPtr<ID2D1Bitmap1> iconBitmap;
+        DWORD processId = 0;
     };
 
     struct EnumContext
@@ -1965,6 +1967,7 @@ namespace
 
         ProgramEntry entry;
         entry.window = hwnd;
+        entry.processId = pid;
         entry.title = displayName;
         entry.exeName = GetProgramSubtitle(imagePath, displayName);
         entry.icon = GetProgramIcon(imagePath);
@@ -2070,6 +2073,28 @@ namespace
         }
 
         return -1;
+    }
+
+    void ForceTerminateProgram(size_t index)
+    {
+        if (index >= g_programs.size())
+        {
+            return;
+        }
+
+        DWORD pid = g_programs[index].processId;
+        if (pid == 0)
+        {
+            return;
+        }
+
+        HANDLE hProcess = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+        if (hProcess)
+        {
+            TerminateProcess(hProcess, 1);
+            CloseHandle(hProcess);
+            PlaySoundW(L"SystemHand", nullptr, SND_ALIAS | SND_ASYNC);
+        }
     }
 
     void ActivateProgramWindow(HWND target)
@@ -2184,6 +2209,7 @@ namespace
             return;
         }
 
+        PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC);
         ShellExecuteW(hwnd, L"open", g_startMenuEntries[static_cast<size_t>(index)].path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         HideStartMenu(hwnd);
     }
@@ -2295,7 +2321,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_TIMER:
         if (wParam == kRefreshTimerId)
         {
-            if (!g_menuVisible)
+            // Do not refresh while any menu is open — RefreshPrograms resets
+            // all menu state, which would close the start menu mid-interaction.
+            if (!g_menuVisible && !g_startMenuVisible)
             {
                 RefreshPrograms(hwnd);
             }
@@ -2361,8 +2389,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             InvalidateRect(hwnd, nullptr, FALSE);
         }
 
-        int hotCloseIndex = HitTestCloseButton(point);
-        int hotIndex = (hotCloseIndex == -1) ? HitTestTile(point) : hotCloseIndex;
+        // Only hit-test tiles when no overlay menu is open, so tiles do not
+        // glow through the menu and the animation timer does not run behind it.
+        int hotCloseIndex = (!g_startMenuVisible && !g_menuVisible) ? HitTestCloseButton(point) : -1;
+        int hotIndex = (!g_startMenuVisible && !g_menuVisible)
+            ? ((hotCloseIndex == -1) ? HitTestTile(point) : hotCloseIndex)
+            : -1;
         if (hotIndex != g_hotIndex || hotCloseIndex != g_hotCloseIndex)
         {
             g_hotIndex = hotIndex;
@@ -2441,6 +2473,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         {
             if (PtInRect(&g_menuStopRect, point) && g_menuProgramIndex >= 0 && g_menuProgramIndex < static_cast<int>(g_programs.size()))
             {
+                PlaySoundW(L"SystemHand", nullptr, SND_ALIAS | SND_ASYNC);
                 CloseProgramWindow(g_programs[static_cast<size_t>(g_menuProgramIndex)].window);
                 HideContextMenu(hwnd);
                 RefreshPrograms(hwnd);
@@ -2518,6 +2551,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
         if (pressedCloseIndex == -1 && pressedIndex != -1 && pressedIndex == releasedIndex && releasedIndex < static_cast<int>(g_programs.size()))
         {
+            PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC);
             ActivateProgramWindow(g_programs[static_cast<size_t>(releasedIndex)].window);
         }
         return 0;
