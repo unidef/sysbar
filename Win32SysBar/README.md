@@ -12,7 +12,7 @@ A pure Win32 Visual C++ program that shows running programs in a vertical bar.
 
 ```bat
 cd /d c:\Users\jmaha\Developer\sysbar\Win32SysBar
-cl /EHsc /DUNICODE /D_UNICODE /std:c++17 main.cpp /link user32.lib gdi32.lib
+cl /EHsc /DUNICODE /D_UNICODE /std:c++17 main.cpp /link user32.lib gdi32.lib shell32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib ole32.lib windowscodecs.lib
 ```
 
 ## Run
@@ -21,8 +21,21 @@ cl /EHsc /DUNICODE /D_UNICODE /std:c++17 main.cpp /link user32.lib gdi32.lib
 main.exe
 ```
 
+## Environment Configuration
+
+- `SYSBAR_GRID_ROWS` and `SYSBAR_GRID_COLS`: override the default 3x4 grid.
+- `SYSBAR_ICON_SIZE`: icon size in pixels. Default is `32`.
+- `SYSBAR_ICON_TEXTURE`: icon texture pattern. Supported values: `stripes`, `grid`, `dots`.
+- `SYSBAR_TILE_COLOR`: tile base color as `R,G,B` or `#RRGGBB`.
+- `SYSBAR_SELECTED_TILE_COLOR`: pressed tile color as `R,G,B` or `#RRGGBB`.
+- `SYSBAR_TEXTURE_COLOR`: primary texture color as `R,G,B` or `#RRGGBB`.
+- `SYSBAR_TEXTURE_ACCENT_COLOR`: secondary texture color as `R,G,B` or `#RRGGBB`.
+
 ## Notes
 
+- The app renders through a Direct3D 11 swap chain. Direct2D/DirectWrite are layered on that Direct3D surface for shapes and text.
+- `explorer.exe` is shown as `File Explorer`.
+- `edge.exe` and `msedge.exe` are shown as `Internet Explorer`.
 - The app creates a narrow, top-most vertical window on the left side of the screen.
 - It refreshes the process list every 2 seconds.
 - Process names are deduplicated and sorted alphabetically.
