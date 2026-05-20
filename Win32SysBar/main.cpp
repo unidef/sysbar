@@ -7,6 +7,7 @@
 #include <dxgi1_2.h>
 #include <d2d1_1.h>
 #include <d2d1helper.h>
+#include <commdlg.h>
 #include <dwrite.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -28,6 +29,7 @@
 #pragma comment(lib, "Dxgi.lib")
 #pragma comment(lib, "D2d1.lib")
 #pragma comment(lib, "Dwrite.lib")
+#pragma comment(lib, "Comdlg32.lib")
 #pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "Winmm.lib")
 #pragma comment(lib, "Windowscodecs.lib")
@@ -39,9 +41,11 @@ namespace
     constexpr UINT_PTR kRefreshTimerId = 1;
     constexpr UINT_PTR kAnimationTimerId = 2;
     constexpr UINT_PTR kStatsTimerId = 3;
+    constexpr UINT_PTR kLoadingTimerId = 4;
     constexpr UINT kRefreshMs = 2000;
     constexpr UINT kAnimationMs = 16;
     constexpr UINT kStatsMs = 1000;
+    constexpr UINT kLoadingMs = 180;
     constexpr int kHeaderHeight = 42;
     constexpr int kFooterHeight = 34;
     constexpr int kMargin = 8;
@@ -58,11 +62,35 @@ namespace
     constexpr int kStartButtonWidth = 76;
     constexpr int kStartMenuWidth = 210;
     constexpr int kProgramsSubmenuWidth = 280;
+    constexpr int kProgramScrollbarWidth = 10;
+    constexpr int kProgramScrollbarThumbMinHeight = 24;
     constexpr int kStartMenuMaxHeight = 430;
     constexpr int kStartMenuItemHeight = 24;
+    constexpr int kTitlebarMenuButtonWidth = 24;
+    constexpr int kTitlebarMenuButtonHeight = 20;
     constexpr int kDefaultIconSize = 32;
     constexpr int kMinIconSize = 16;
-    constexpr int kMaxIconSize = 64;
+    constexpr int kMaxIconSize = 128;
+    constexpr UINT kMenuToggleIconOnly = 1001;
+    constexpr UINT kMenuResetIcons = 1002;
+    constexpr UINT kMenuResetColors = 1003;
+    constexpr UINT kMenuIconSizeBase = 2000;
+    constexpr UINT kMenuColorBase = 3000;
+    constexpr UINT kMenuColorBackground = kMenuColorBase + 1;
+    constexpr UINT kMenuColorHeader = kMenuColorBase + 2;
+    constexpr UINT kMenuColorTile = kMenuColorBase + 3;
+    constexpr UINT kMenuColorSelectedTile = kMenuColorBase + 4;
+    constexpr UINT kMenuColorBorder = kMenuColorBase + 5;
+    constexpr UINT kMenuColorText = kMenuColorBase + 6;
+    constexpr UINT kMenuColorSecondaryText = kMenuColorBase + 7;
+    constexpr UINT kMenuColorTexture = kMenuColorBase + 8;
+    constexpr UINT kMenuColorTextureAccent = kMenuColorBase + 9;
+    constexpr UINT kMenuThemeBase = 4000;
+    constexpr UINT kMenuThemeClassic = kMenuThemeBase + 1;
+    constexpr UINT kMenuThemeMidnight = kMenuThemeBase + 2;
+    constexpr UINT kMenuThemeForest = kMenuThemeBase + 3;
+    constexpr UINT kMenuThemeSunset = kMenuThemeBase + 4;
+    constexpr UINT kMenuThemeOcean = kMenuThemeBase + 5;
 
     enum class TexturePattern
     {
@@ -84,6 +112,23 @@ namespace
         COLORREF textureAccentColor = RGB(127, 211, 255);
         int iconSize = kDefaultIconSize;
         TexturePattern iconTexture = TexturePattern::Stripes;
+        bool iconOnly = false;
+    };
+
+    struct ThemePreset
+    {
+        UINT id;
+        wchar_t const* name;
+        COLORREF backgroundColor;
+        COLORREF headerColor;
+        COLORREF tileColor;
+        COLORREF selectedTileColor;
+        COLORREF borderColor;
+        COLORREF textColor;
+        COLORREF secondaryTextColor;
+        COLORREF textureColor;
+        COLORREF textureAccentColor;
+        TexturePattern iconTexture;
     };
 
     struct ProgramEntry
@@ -132,6 +177,7 @@ namespace
     std::vector<ProgramEntry> g_programs;
     std::vector<RECT> g_tileRects;
     std::vector<RECT> g_closeRects;
+    std::vector<int> g_visibleProgramIndices;
     std::vector<RippleEffect> g_ripples;
     SystemStats g_stats{};
     std::wstring g_windowsVersion;
@@ -152,6 +198,10 @@ namespace
     bool g_programsSubmenuVisible = false;
     int g_startMenuScroll = 0;
     int g_hotStartMenuIndex = -1;
+    bool g_loadingVisible = false;
+    int g_loadingStage = 0;
+    int g_loadingProgress = 0;
+    std::wstring g_loadingMessage;
     std::vector<StartMenuEntry> g_startMenuEntries;
     std::vector<RECT> g_startMenuItemRects;
     RECT g_startButtonRect{};
@@ -160,7 +210,24 @@ namespace
     RECT g_startSettingsRect{};
     RECT g_startRunRect{};
     RECT g_programsSubmenuRect{};
+    RECT g_titlebarMenuRect{};
+    RECT g_programScrollTrackRect{};
+    RECT g_programScrollThumbRect{};
+    int g_programScrollRow = 0;
+    int g_programTotalRows = 0;
+    int g_programVisibleRows = 0;
+    int g_programScrollMaxRows = 0;
     bool g_trackingMouse = false;
+    COLORREF g_customColors[16]{};
+    const StyleConfig g_defaultStyle{};
+    const ThemePreset g_themePresets[] =
+    {
+        { kMenuThemeClassic, L"Classic", RGB(15, 21, 32), RGB(24, 54, 74), RGB(24, 43, 58), RGB(35, 69, 92), RGB(70, 108, 138), RGB(232, 240, 248), RGB(178, 198, 218), RGB(76, 168, 223), RGB(127, 211, 255), TexturePattern::Stripes },
+        { kMenuThemeMidnight, L"Midnight", RGB(10, 14, 22), RGB(18, 29, 44), RGB(21, 33, 51), RGB(31, 51, 76), RGB(75, 107, 150), RGB(239, 244, 252), RGB(164, 183, 216), RGB(66, 136, 218), RGB(111, 178, 255), TexturePattern::Grid },
+        { kMenuThemeForest, L"Forest", RGB(14, 24, 17), RGB(22, 45, 28), RGB(24, 56, 35), RGB(34, 83, 49), RGB(74, 124, 86), RGB(234, 245, 233), RGB(187, 211, 190), RGB(76, 175, 103), RGB(126, 220, 141), TexturePattern::Dots },
+        { kMenuThemeSunset, L"Sunset", RGB(30, 17, 24), RGB(72, 38, 41), RGB(84, 42, 46), RGB(125, 63, 54), RGB(160, 95, 78), RGB(255, 240, 231), RGB(244, 196, 179), RGB(234, 124, 86), RGB(255, 180, 122), TexturePattern::Stripes },
+        { kMenuThemeOcean, L"Ocean", RGB(10, 20, 30), RGB(16, 46, 67), RGB(18, 55, 82), RGB(29, 97, 123), RGB(59, 130, 160), RGB(235, 247, 251), RGB(186, 226, 238), RGB(46, 173, 216), RGB(106, 219, 241), TexturePattern::Grid },
+    };
     ComPtr<ID3D11Device> g_d3dDevice;
     ComPtr<ID3D11DeviceContext> g_d3dContext;
     ComPtr<IDXGISwapChain1> g_swapChain;
@@ -175,6 +242,13 @@ namespace
     ComPtr<IWICImagingFactory> g_wicFactory;
 
     void RefreshPrograms(HWND hwnd);
+    void LayoutControls(HWND hwnd);
+    void UpdateTitlebarMenuRect(RECT const& client);
+    int GetTargetTileSize();
+    void ScrollPrograms(HWND hwnd, int directionRows);
+    void ResetIconSettings(HWND hwnd);
+    void ResetColorSettings(HWND hwnd);
+    void ApplyTheme(HWND hwnd, ThemePreset const& preset);
     std::wstring TrimCopy(std::wstring value);
 
     int GridTop()
@@ -373,6 +447,31 @@ namespace
         return std::wstring(buffer, read);
     }
 
+    bool ReadBoolEnvVar(wchar_t const* name, bool fallback)
+    {
+        std::wstring value = ReadStringEnvVar(name);
+        std::transform(value.begin(), value.end(), value.begin(), [](wchar_t ch)
+        {
+            return static_cast<wchar_t>(towlower(ch));
+        });
+        if (value.empty())
+        {
+            return fallback;
+        }
+
+        if (value == L"1" || value == L"true" || value == L"yes" || value == L"on")
+        {
+            return true;
+        }
+
+        if (value == L"0" || value == L"false" || value == L"no" || value == L"off")
+        {
+            return false;
+        }
+
+        return fallback;
+    }
+
     std::wstring TrimCopy(std::wstring value)
     {
         auto first = std::find_if_not(value.begin(), value.end(), [](wchar_t ch)
@@ -462,12 +561,69 @@ namespace
         g_style.textureColor = ReadColorEnvVar(L"SYSBAR_TEXTURE_COLOR", g_style.textureColor);
         g_style.textureAccentColor = ReadColorEnvVar(L"SYSBAR_TEXTURE_ACCENT_COLOR", g_style.textureAccentColor);
         g_style.iconSize = (std::max)(kMinIconSize, (std::min)(kMaxIconSize, ReadPositiveEnvVar(L"SYSBAR_ICON_SIZE", kDefaultIconSize)));
+        g_style.iconOnly = ReadBoolEnvVar(L"SYSBAR_ICON_ONLY", g_style.iconOnly);
 
         std::wstring textureName = ReadStringEnvVar(L"SYSBAR_ICON_TEXTURE");
         if (!textureName.empty())
         {
             g_style.iconTexture = ParseTexturePattern(textureName);
         }
+    }
+
+    int GetTargetTileSize()
+    {
+        return max(kMinTileSize, g_style.iconSize + 40);
+    }
+
+    void ResetIconSettings(HWND hwnd)
+    {
+        g_style.iconOnly = false;
+        g_style.iconSize = kDefaultIconSize;
+        g_style.iconTexture = g_defaultStyle.iconTexture;
+        RefreshPrograms(hwnd);
+        LayoutControls(hwnd);
+    }
+
+    void ResetColorSettings(HWND hwnd)
+    {
+        g_style.backgroundColor = g_defaultStyle.backgroundColor;
+        g_style.headerColor = g_defaultStyle.headerColor;
+        g_style.tileColor = g_defaultStyle.tileColor;
+        g_style.selectedTileColor = g_defaultStyle.selectedTileColor;
+        g_style.borderColor = g_defaultStyle.borderColor;
+        g_style.textColor = g_defaultStyle.textColor;
+        g_style.secondaryTextColor = g_defaultStyle.secondaryTextColor;
+        g_style.textureColor = g_defaultStyle.textureColor;
+        g_style.textureAccentColor = g_defaultStyle.textureAccentColor;
+        g_style.iconTexture = g_defaultStyle.iconTexture;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void ApplyTheme(HWND hwnd, ThemePreset const& preset)
+    {
+        g_style.backgroundColor = preset.backgroundColor;
+        g_style.headerColor = preset.headerColor;
+        g_style.tileColor = preset.tileColor;
+        g_style.selectedTileColor = preset.selectedTileColor;
+        g_style.borderColor = preset.borderColor;
+        g_style.textColor = preset.textColor;
+        g_style.secondaryTextColor = preset.secondaryTextColor;
+        g_style.textureColor = preset.textureColor;
+        g_style.textureAccentColor = preset.textureAccentColor;
+        g_style.iconTexture = preset.iconTexture;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void UpdateTitlebarMenuRect(RECT const& client)
+    {
+        int right = max(kMargin + kTitlebarMenuButtonWidth, client.right - kMargin);
+        int top = kMargin + 6;
+        g_titlebarMenuRect = RECT{
+            right - kTitlebarMenuButtonWidth,
+            top,
+            right,
+            top + kTitlebarMenuButtonHeight
+        };
     }
 
     std::wstring GetFileNameFromPath(std::wstring const& path)
@@ -800,59 +956,61 @@ namespace
         {
             for (int x = 0; x < size; ++x)
             {
-                const bool border = (x == 0 || y == 0 || x == size - 1 || y == size - 1);
                 const int index = (y * stride) + (x * bytesPerPixel);
 
-                unsigned char red = 20;
-                unsigned char green = 31;
-                unsigned char blue = 42;
+                const float fx = static_cast<float>(x) / static_cast<float>(max(1, size - 1));
+                const float fy = static_cast<float>(y) / static_cast<float>(max(1, size - 1));
+                const int center = size / 2;
+                const int dx = x - center;
+                const int dy = y - center;
+                const int dist2 = (dx * dx) + (dy * dy);
+
+                unsigned char red = 14;
+                unsigned char green = 43;
+                unsigned char blue = 86;
                 unsigned char alpha = 255;
 
-                if (border)
+                unsigned char skyBlue = static_cast<unsigned char>(58 + (fx * 28.0f) + (fy * 10.0f));
+                unsigned char midBlue = static_cast<unsigned char>(110 + (fx * 60.0f) + (fy * 18.0f));
+                unsigned char lightBlue = static_cast<unsigned char>(176 + (fx * 44.0f));
+
+                if (dist2 < ((size * size) / 4))
                 {
-                    red = 72;
-                    green = 91;
-                    blue = 73;
+                    red = skyBlue / 3;
+                    green = static_cast<unsigned char>(min(255, static_cast<int>(midBlue) + (dist2 % 19)));
+                    blue = static_cast<unsigned char>(min(255, static_cast<int>(lightBlue) + ((x + y) % 11)));
                 }
 
-                const int center = size / 2;
-                const int trunkHalf = (std::max)(1, size / 12);
-                const int trunkTop = (size * 58) / 100;
-                const int trunkBottom = (size * 84) / 100;
-                const bool trunk = (x >= center - trunkHalf && x <= center + trunkHalf && y >= trunkTop && y <= trunkBottom);
-                const int leafTop = (size * 14) / 100;
-                const int leafBottom = (size * 68) / 100;
-                int leafWidth = (y - leafTop + 1);
-                const bool leaves = (y >= leafTop && y <= leafBottom && abs(x - center) <= leafWidth);
-                const bool shadowLeaves = (y >= leafTop + 2 && y <= leafBottom + 2 && abs(x - (center + 2)) <= leafWidth);
-                const bool ground = (y >= (size * 80) / 100 && y <= (size * 86) / 100 && abs(x - center) <= (size * 30) / 100);
-
-                if (shadowLeaves)
+                if ((x + y) % 9 == 0 || (x - y) % 11 == 0)
                 {
-                    red = 18;
-                    green = 76;
-                    blue = 54;
+                    red = static_cast<unsigned char>(min(255, static_cast<int>(red) + 12));
+                    green = static_cast<unsigned char>(min(255, static_cast<int>(green) + 18));
+                    blue = static_cast<unsigned char>(min(255, static_cast<int>(blue) + 22));
                 }
 
-                if (leaves)
+                const bool frameEdge = (x <= 1 || y <= 1 || x >= size - 2 || y >= size - 2);
+                const bool diagonalStroke = abs((x * 2) - (y * 3)) < (size / 6);
+                const bool crossStroke = abs((x * 3) + (y * 2) - (size * 2)) < (size / 5);
+
+                if (frameEdge)
                 {
-                    red = static_cast<unsigned char>(34 + ((x + y) % 20));
-                    green = static_cast<unsigned char>(136 + ((x + y) % 58));
-                    blue = static_cast<unsigned char>(74 + ((x * 3 + y) % 28));
+                    red = 22;
+                    green = 60;
+                    blue = 126;
                 }
 
-                if (trunk)
+                if (diagonalStroke)
                 {
-                    red = 121;
-                    green = 76;
-                    blue = 42;
+                    red = 42;
+                    green = 140;
+                    blue = 255;
                 }
 
-                if (ground)
+                if (crossStroke)
                 {
-                    red = 82;
-                    green = 139;
-                    blue = 80;
+                    red = 83;
+                    green = 180;
+                    blue = 255;
                 }
 
                 pixels[index + 0] = blue;
@@ -1424,10 +1582,14 @@ namespace
 
         g_d2dContext->DrawRoundedRectangle(roundedTile, borderBrush.Get(), hot ? 2.0f : 1.0f);
 
-        const bool compactTile = tileWidth < 130.0f;
+        const bool compactTile = g_style.iconOnly || tileWidth < 130.0f;
         FLOAT panelSide = compactTile
             ? (std::min)(static_cast<FLOAT>(g_style.iconSize + 8), (std::min)(tileWidth - 18.0f, tileHeight - 50.0f))
             : static_cast<FLOAT>(g_style.iconSize + 18);
+        if (g_style.iconOnly)
+        {
+            panelSide = (std::max)(static_cast<FLOAT>(g_style.iconSize + 12), (std::min)(tileWidth - 18.0f, tileHeight - 18.0f));
+        }
         panelSide = (std::max)(24.0f, panelSide);
 
         D2D1_RECT_F iconPanel{};
@@ -1468,11 +1630,11 @@ namespace
             const FLOAT textTop = iconPanel.bottom + 4.0f;
             D2D1_RECT_F titleRect = D2D1::RectF(tileRect.left + 7.0f, textTop, tileRect.right - 7.0f, textTop + 16.0f);
             D2D1_RECT_F subtitleRect = D2D1::RectF(tileRect.left + 7.0f, textTop + 16.0f, tileRect.right - 7.0f, tileRect.bottom - 5.0f);
-            if (titleRect.bottom > titleRect.top && titleRect.right > titleRect.left)
+            if (!g_style.iconOnly && titleRect.bottom > titleRect.top && titleRect.right > titleRect.left)
             {
                 g_d2dContext->DrawText(item.title.c_str(), static_cast<UINT32>(item.title.size()), g_subtitleFormat.Get(), titleRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
-            if (subtitleRect.bottom > subtitleRect.top && subtitleRect.right > subtitleRect.left)
+            if (!g_style.iconOnly && subtitleRect.bottom > subtitleRect.top && subtitleRect.right > subtitleRect.left)
             {
                 g_d2dContext->DrawText(item.exeName.c_str(), static_cast<UINT32>(item.exeName.size()), g_subtitleFormat.Get(), subtitleRect, secondaryTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
@@ -1780,15 +1942,36 @@ namespace
 
         std::wstring stats = L"CPU " + std::to_wstring(static_cast<int>(g_stats.cpuPercent + 0.5)) +
             L"%   RAM " + std::to_wstring(g_stats.memoryLoad) + L"%";
-        if (!g_windowsVersion.empty())
-        {
-            stats += L"   " + g_windowsVersion;
-        }
         if (g_startButtonRect.right + 24 < footerRect.right)
         {
             D2D1_RECT_F textRect = D2D1::RectF(static_cast<FLOAT>(g_startButtonRect.right + 10), footer.top + 7.0f, footer.right - 10.0f, footer.bottom - 6.0f);
             g_d2dContext->DrawText(stats.c_str(), static_cast<UINT32>(stats.size()), g_subtitleFormat.Get(), textRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
+    }
+
+    void DrawProgramScrollbar()
+    {
+        if (!g_d2dContext || g_programScrollMaxRows <= 0 || g_programScrollTrackRect.right <= g_programScrollTrackRect.left)
+        {
+            return;
+        }
+
+        ComPtr<ID2D1SolidColorBrush> trackBrush;
+        ComPtr<ID2D1SolidColorBrush> thumbBrush;
+        ComPtr<ID2D1SolidColorBrush> borderBrush;
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.tileColor, 0.55f), trackBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.textureColor, 0.80f), thumbBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.borderColor, 0.92f), borderBrush.GetAddressOf());
+
+        D2D1_RECT_F track = ToRectF(g_programScrollTrackRect);
+        D2D1_ROUNDED_RECT roundedTrack{ track, 4.0f, 4.0f };
+        g_d2dContext->FillRoundedRectangle(roundedTrack, trackBrush.Get());
+        g_d2dContext->DrawRoundedRectangle(roundedTrack, borderBrush.Get(), 1.0f);
+
+        D2D1_RECT_F thumb = ToRectF(g_programScrollThumbRect);
+        D2D1_ROUNDED_RECT roundedThumb{ thumb, 4.0f, 4.0f };
+        g_d2dContext->FillRoundedRectangle(roundedThumb, thumbBrush.Get());
+        g_d2dContext->DrawRoundedRectangle(roundedThumb, borderBrush.Get(), 1.0f);
     }
 
     void DrawContextMenu()
@@ -1827,6 +2010,70 @@ namespace
         g_d2dContext->DrawText(label.c_str(), static_cast<UINT32>(label.size()), g_subtitleFormat.Get(), textRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
+    void DrawLoadingScreen(RECT const& client)
+    {
+        if (!g_d2dContext)
+        {
+            return;
+        }
+
+        ComPtr<ID2D1SolidColorBrush> backgroundBrush;
+        ComPtr<ID2D1SolidColorBrush> panelBrush;
+        ComPtr<ID2D1SolidColorBrush> borderBrush;
+        ComPtr<ID2D1SolidColorBrush> textBrush;
+        ComPtr<ID2D1SolidColorBrush> secondaryTextBrush;
+        ComPtr<ID2D1SolidColorBrush> barBrush;
+        ComPtr<ID2D1SolidColorBrush> barFillBrush;
+
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.backgroundColor), backgroundBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.tileColor, 0.96f), panelBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.borderColor), borderBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.textColor), textBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.secondaryTextColor), secondaryTextBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.textureColor, 0.22f), barBrush.GetAddressOf());
+        g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.textureAccentColor, 0.92f), barFillBrush.GetAddressOf());
+
+        D2D1_RECT_F clientRect = ToRectF(client);
+        g_d2dContext->FillRectangle(clientRect, backgroundBrush.Get());
+        DrawTexturePattern(g_d2dContext.Get(), clientRect, TexturePattern::Stripes, barBrush.Get(), barFillBrush.Get());
+
+        FLOAT panelWidth = min(420.0f, max(260.0f, static_cast<FLOAT>(client.right - client.left) - 32.0f));
+        FLOAT panelHeight = 162.0f;
+        FLOAT panelLeft = clientRect.left + ((clientRect.right - clientRect.left) - panelWidth) * 0.5f;
+        FLOAT panelTop = clientRect.top + ((clientRect.bottom - clientRect.top) - panelHeight) * 0.5f;
+        D2D1_RECT_F panelRect = D2D1::RectF(panelLeft, panelTop, panelLeft + panelWidth, panelTop + panelHeight);
+        D2D1_ROUNDED_RECT roundedPanel{ panelRect, 14.0f, 14.0f };
+        g_d2dContext->FillRoundedRectangle(roundedPanel, panelBrush.Get());
+        g_d2dContext->DrawRoundedRectangle(roundedPanel, borderBrush.Get(), 1.4f);
+
+        std::wstring title = L"Loading SysBar";
+        D2D1_RECT_F titleRect = D2D1::RectF(panelRect.left + 18.0f, panelRect.top + 18.0f, panelRect.right - 18.0f, panelRect.top + 46.0f);
+        g_d2dContext->DrawText(title.c_str(), static_cast<UINT32>(title.size()), g_headerFormat.Get(), titleRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+        std::wstring message = g_loadingMessage.empty() ? L"Preparing the interface..." : g_loadingMessage;
+        D2D1_RECT_F messageRect = D2D1::RectF(panelRect.left + 18.0f, panelRect.top + 52.0f, panelRect.right - 18.0f, panelRect.top + 82.0f);
+        g_d2dContext->DrawText(message.c_str(), static_cast<UINT32>(message.size()), g_subtitleFormat.Get(), messageRect, secondaryTextBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+        FLOAT barLeft = panelRect.left + 18.0f;
+        FLOAT barTop = panelRect.top + 98.0f;
+        FLOAT barWidth = panelRect.right - panelRect.left - 36.0f;
+        FLOAT barHeight = 16.0f;
+        D2D1_RECT_F barRect = D2D1::RectF(barLeft, barTop, barLeft + barWidth, barTop + barHeight);
+        D2D1_ROUNDED_RECT roundedBar{ barRect, 8.0f, 8.0f };
+        g_d2dContext->FillRoundedRectangle(roundedBar, barBrush.Get());
+
+        FLOAT fillWidth = barWidth * (static_cast<FLOAT>(max(0, min(100, g_loadingProgress))) / 100.0f);
+        if (fillWidth > 0.0f)
+        {
+            D2D1_RECT_F fillRect = D2D1::RectF(barLeft, barTop, barLeft + fillWidth, barTop + barHeight);
+            g_d2dContext->FillRoundedRectangle(D2D1_ROUNDED_RECT{ fillRect, 8.0f, 8.0f }, barFillBrush.Get());
+        }
+
+        std::wstring percent = std::to_wstring(max(0, min(100, g_loadingProgress))) + L"%";
+        D2D1_RECT_F percentRect = D2D1::RectF(panelRect.left + 18.0f, panelRect.top + 118.0f, panelRect.right - 18.0f, panelRect.top + 146.0f);
+        g_d2dContext->DrawText(percent.c_str(), static_cast<UINT32>(percent.size()), g_subtitleFormat.Get(), percentRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
     void DrawWindowChrome(RECT const& client)
     {
         ComPtr<ID2D1SolidColorBrush> backgroundBrush;
@@ -1851,9 +2098,208 @@ namespace
         g_d2dContext->FillRoundedRectangle(roundedHeader, headerBrush.Get());
         DrawTexturePattern(g_d2dContext.Get(), header, TexturePattern::Grid, textureBrush.Get(), textureAccentBrush.Get());
 
+        UpdateTitlebarMenuRect(client);
+        if (g_titlebarMenuRect.right > g_titlebarMenuRect.left)
+        {
+            ComPtr<ID2D1SolidColorBrush> menuBrush;
+            ComPtr<ID2D1SolidColorBrush> menuBorderBrush;
+            ComPtr<ID2D1SolidColorBrush> menuGlyphBrush;
+            g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.tileColor, 0.88f), menuBrush.GetAddressOf());
+            g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.borderColor), menuBorderBrush.GetAddressOf());
+            g_d2dContext->CreateSolidColorBrush(ToColorF(g_style.textColor), menuGlyphBrush.GetAddressOf());
+
+            D2D1_RECT_F menuRect = ToRectF(g_titlebarMenuRect);
+            D2D1_ROUNDED_RECT roundedMenu{ menuRect, 5.0f, 5.0f };
+            g_d2dContext->FillRoundedRectangle(roundedMenu, menuBrush.Get());
+            g_d2dContext->DrawRoundedRectangle(roundedMenu, menuBorderBrush.Get(), 1.0f);
+
+            FLOAT centerX = (menuRect.left + menuRect.right) * 0.5f;
+            FLOAT centerY = (menuRect.top + menuRect.bottom) * 0.5f;
+            D2D1_ELLIPSE ring = D2D1::Ellipse(D2D1::Point2F(centerX, centerY), 5.5f, 5.5f);
+            g_d2dContext->DrawEllipse(ring, menuGlyphBrush.Get(), 1.2f);
+
+            for (int i = 0; i < 6; ++i)
+            {
+                FLOAT angle = static_cast<FLOAT>(i) * 1.04719755f;
+                FLOAT innerRadius = 4.8f;
+                FLOAT outerRadius = 7.2f;
+                FLOAT innerX = centerX + cosf(angle) * innerRadius;
+                FLOAT innerY = centerY + sinf(angle) * innerRadius;
+                FLOAT outerX = centerX + cosf(angle) * outerRadius;
+                FLOAT outerY = centerY + sinf(angle) * outerRadius;
+                g_d2dContext->DrawLine(D2D1::Point2F(innerX, innerY), D2D1::Point2F(outerX, outerY), menuGlyphBrush.Get(), 1.1f);
+            }
+        }
+
         std::wstring title = L"Running Programs  (" + std::to_wstring(g_gridRows) + L"x" + std::to_wstring(g_gridCols) + L")";
-        D2D1_RECT_F titleRect = D2D1::RectF(header.left + 10.0f, header.top + 8.0f, header.right - 10.0f, header.bottom - 8.0f);
+        FLOAT titleRight = static_cast<FLOAT>(max(static_cast<LONG>(header.left + 120.0f), g_titlebarMenuRect.left - 4));
+        D2D1_RECT_F titleRect = D2D1::RectF(header.left + 8.0f, header.top + 7.0f, titleRight, header.bottom - 7.0f);
         g_d2dContext->DrawText(title.c_str(), static_cast<UINT32>(title.size()), g_headerFormat.Get(), titleRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    bool PickStyleColor(HWND hwnd, COLORREF& color)
+    {
+        CHOOSECOLORW chooseColor{};
+        chooseColor.lStructSize = sizeof(chooseColor);
+        chooseColor.hwndOwner = hwnd;
+        chooseColor.rgbResult = color;
+        chooseColor.lpCustColors = g_customColors;
+        chooseColor.Flags = CC_FULLOPEN | CC_RGBINIT;
+
+        if (ChooseColorW(&chooseColor))
+        {
+            color = chooseColor.rgbResult;
+            return true;
+        }
+
+        return false;
+    }
+
+    void BuildTitlebarMenu(HMENU menu)
+    {
+        AppendMenuW(menu, MF_STRING | (g_style.iconOnly ? MF_CHECKED : MF_UNCHECKED), kMenuToggleIconOnly, L"Icon Only");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+        HMENU resetMenu = CreatePopupMenu();
+        AppendMenuW(resetMenu, MF_STRING, kMenuResetIcons, L"Reset Icons");
+        AppendMenuW(resetMenu, MF_STRING, kMenuResetColors, L"Reset Colors");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(resetMenu), L"Reset");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+        HMENU themeMenu = CreatePopupMenu();
+        for (ThemePreset const& preset : g_themePresets)
+        {
+            AppendMenuW(themeMenu, MF_STRING, preset.id, preset.name);
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themeMenu), L"Themes");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+        HMENU colorMenu = CreatePopupMenu();
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorBackground, L"Background");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorHeader, L"Header");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorTile, L"Tile");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorSelectedTile, L"Selected Tile");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorBorder, L"Border");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorText, L"Text");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorSecondaryText, L"Secondary Text");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorTexture, L"Texture");
+        AppendMenuW(colorMenu, MF_STRING, kMenuColorTextureAccent, L"Texture Accent");
+
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(colorMenu), L"Colors");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+        HMENU sizeMenu = CreatePopupMenu();
+        for (int size = kMinIconSize; size <= kMaxIconSize; size += 16)
+        {
+            UINT flags = MF_STRING;
+            if (size == g_style.iconSize)
+            {
+                flags |= MF_CHECKED;
+            }
+            std::wstring label = std::to_wstring(size) + L"x" + std::to_wstring(size);
+            AppendMenuW(sizeMenu, flags, kMenuIconSizeBase + static_cast<UINT>(size), label.c_str());
+        }
+
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sizeMenu), L"Icon Size");
+    }
+
+    void ShowTitlebarMenu(HWND hwnd)
+    {
+        HMENU menu = CreatePopupMenu();
+        if (!menu)
+        {
+            return;
+        }
+
+        BuildTitlebarMenu(menu);
+        SetForegroundWindow(hwnd);
+        POINT anchor{ g_titlebarMenuRect.left, g_titlebarMenuRect.bottom };
+        ClientToScreen(hwnd, &anchor);
+        int selection = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTBUTTON, anchor.x, anchor.y, 0, hwnd, nullptr);
+        DestroyMenu(menu);
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+
+        if (selection == static_cast<int>(kMenuToggleIconOnly))
+        {
+            g_style.iconOnly = !g_style.iconOnly;
+            LayoutControls(hwnd);
+            return;
+        }
+
+        if (selection == static_cast<int>(kMenuResetIcons))
+        {
+            ResetIconSettings(hwnd);
+            return;
+        }
+
+        if (selection == static_cast<int>(kMenuResetColors))
+        {
+            ResetColorSettings(hwnd);
+            return;
+        }
+
+        for (ThemePreset const& preset : g_themePresets)
+        {
+            if (selection == static_cast<int>(preset.id))
+            {
+                ApplyTheme(hwnd, preset);
+                return;
+            }
+        }
+
+        auto pickAndRefresh = [&](COLORREF& target)
+        {
+            if (PickStyleColor(hwnd, target))
+            {
+                InvalidateRect(hwnd, nullptr, FALSE);
+                RefreshPrograms(hwnd);
+            }
+        };
+
+        switch (selection)
+        {
+        case static_cast<int>(kMenuColorBackground):
+            pickAndRefresh(g_style.backgroundColor);
+            return;
+        case static_cast<int>(kMenuColorHeader):
+            pickAndRefresh(g_style.headerColor);
+            return;
+        case static_cast<int>(kMenuColorTile):
+            pickAndRefresh(g_style.tileColor);
+            return;
+        case static_cast<int>(kMenuColorSelectedTile):
+            pickAndRefresh(g_style.selectedTileColor);
+            return;
+        case static_cast<int>(kMenuColorBorder):
+            pickAndRefresh(g_style.borderColor);
+            return;
+        case static_cast<int>(kMenuColorText):
+            pickAndRefresh(g_style.textColor);
+            return;
+        case static_cast<int>(kMenuColorSecondaryText):
+            pickAndRefresh(g_style.secondaryTextColor);
+            return;
+        case static_cast<int>(kMenuColorTexture):
+            pickAndRefresh(g_style.textureColor);
+            return;
+        case static_cast<int>(kMenuColorTextureAccent):
+            pickAndRefresh(g_style.textureAccentColor);
+            return;
+        default:
+            break;
+        }
+
+        if (selection >= static_cast<int>(kMenuIconSizeBase + kMinIconSize) && selection <= static_cast<int>(kMenuIconSizeBase + kMaxIconSize))
+        {
+            int newSize = selection - static_cast<int>(kMenuIconSizeBase);
+            if (newSize >= kMinIconSize && newSize <= kMaxIconSize)
+            {
+                g_style.iconSize = newSize;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                RefreshPrograms(hwnd);
+                LayoutControls(hwnd);
+            }
+        }
     }
 
     void Render(HWND hwnd)
@@ -1868,20 +2314,44 @@ namespace
 
         g_d2dContext->BeginDraw();
         g_d2dContext->Clear(ToColorF(g_style.backgroundColor));
+        if (g_loadingVisible)
+        {
+            DrawLoadingScreen(client);
+            HRESULT loadingHr = g_d2dContext->EndDraw();
+            if (loadingHr == D2DERR_RECREATE_TARGET)
+            {
+                DiscardDeviceResources();
+                return;
+            }
+
+            HRESULT loadingPresentHr = g_swapChain->Present(1, 0);
+            if (loadingPresentHr == DXGI_ERROR_DEVICE_REMOVED || loadingPresentHr == DXGI_ERROR_DEVICE_RESET)
+            {
+                DiscardDeviceResources();
+            }
+            return;
+        }
+
         DrawWindowChrome(client);
 
-        for (size_t i = 0; i < g_programs.size() && i < g_tileRects.size() && i < g_closeRects.size(); ++i)
+        for (size_t i = 0; i < g_tileRects.size() && i < g_closeRects.size() && i < g_visibleProgramIndices.size(); ++i)
         {
+            int programIndex = g_visibleProgramIndices[i];
+            if (programIndex < 0 || programIndex >= static_cast<int>(g_programs.size()))
+            {
+                continue;
+            }
             DrawTileContents(
                 g_tileRects[i],
                 g_closeRects[i],
-                g_programs[i],
-                g_pressedIndex == static_cast<int>(i),
-                g_hotIndex == static_cast<int>(i),
-                g_hotCloseIndex == static_cast<int>(i),
-                g_pressedCloseIndex == static_cast<int>(i));
+                g_programs[static_cast<size_t>(programIndex)],
+                g_pressedIndex == programIndex,
+                g_hotIndex == programIndex,
+                g_hotCloseIndex == programIndex,
+                g_pressedCloseIndex == programIndex);
         }
         DrawRipples();
+        DrawProgramScrollbar();
         DrawSystemStats(client);
         DrawStartMenu();
         DrawContextMenu();
@@ -1916,8 +2386,9 @@ namespace
         int oldRows = g_gridRows;
         int oldCols = g_gridCols;
 
-        int autoCols = (availableWidth + kGridGap) / (kTargetTileSize + kGridGap);
-        int autoRows = (availableHeight + kGridGap) / (kTargetTileSize + kGridGap);
+        int targetTileSize = GetTargetTileSize();
+        int autoCols = (availableWidth + kGridGap) / (targetTileSize + kGridGap);
+        int autoRows = (availableHeight + kGridGap) / (targetTileSize + kGridGap);
 
         g_gridCols = min(kMaxGridCols, max(kMinGridCols, autoCols));
         g_gridRows = min(kMaxGridRows, max(kMinGridRows, autoRows));
@@ -2007,6 +2478,7 @@ namespace
         g_programs.clear();
         g_tileRects.clear();
         g_closeRects.clear();
+        g_visibleProgramIndices.clear();
         g_ripples.clear();
     }
 
@@ -2016,6 +2488,12 @@ namespace
         GetClientRect(hwnd, &client);
         g_tileRects.clear();
         g_closeRects.clear();
+        g_visibleProgramIndices.clear();
+        g_programScrollTrackRect = RECT{};
+        g_programScrollThumbRect = RECT{};
+        g_programTotalRows = 0;
+        g_programVisibleRows = 0;
+        g_programScrollMaxRows = 0;
 
         int gridTop = GridTop();
         int availableWidth = (client.right - client.left) - (kMargin * 2);
@@ -2025,27 +2503,68 @@ namespace
             return;
         }
 
-        int cols = (g_gridCols > 0) ? g_gridCols : 1;
-        int rows = (g_gridRows > 0) ? g_gridRows : 1;
-        int cellWidth = (availableWidth - (kGridGap * (cols - 1))) / cols;
-        int cellHeight = (availableHeight - (kGridGap * (rows - 1))) / rows;
-        int tileSide = max(1, min(cellWidth, cellHeight));
-        g_tileRects.resize(g_programs.size());
-        g_closeRects.resize(g_programs.size());
-
-        for (size_t i = 0; i < g_programs.size(); ++i)
+        int count = static_cast<int>(g_programs.size());
+        if (count <= 0)
         {
-            int row = static_cast<int>(i) / cols;
-            int col = static_cast<int>(i) % cols;
-            int x = kMargin + (col * (cellWidth + kGridGap));
-            int y = gridTop + (row * (cellHeight + kGridGap));
-            g_tileRects[i] = RECT{ x, y, x + tileSide, y + tileSide };
-            g_closeRects[i] = RECT{
+            return;
+        }
+
+        int cols = min(max(1, g_gridCols), count);
+        int totalRows = (count + cols - 1) / cols;
+        int visibleRows = min(max(1, g_gridRows), totalRows);
+        bool needsScrollbar = totalRows > visibleRows;
+        int contentWidth = availableWidth - (needsScrollbar ? (kProgramScrollbarWidth + kGridGap) : 0);
+        int cellWidth = (contentWidth - (kGridGap * (cols - 1))) / cols;
+        int cellHeight = (availableHeight - (kGridGap * (visibleRows - 1))) / visibleRows;
+        int tileSide = max(1, min(cellWidth, cellHeight));
+        int startX = kMargin;
+        int startY = gridTop;
+        int maxScrollRows = max(0, totalRows - visibleRows);
+        g_programScrollRow = min(max(0, g_programScrollRow), maxScrollRows);
+        g_programTotalRows = totalRows;
+        g_programVisibleRows = visibleRows;
+        g_programScrollMaxRows = maxScrollRows;
+
+        if (needsScrollbar)
+        {
+            int trackLeft = client.right - kMargin - kProgramScrollbarWidth;
+            int trackTop = startY;
+            int trackBottom = min(FooterTop(client) - kMargin, startY + (visibleRows * tileSide) + ((visibleRows - 1) * kGridGap));
+            g_programScrollTrackRect = RECT{ trackLeft, trackTop, trackLeft + kProgramScrollbarWidth, trackBottom };
+
+            int trackHeight = max(1, g_programScrollTrackRect.bottom - g_programScrollTrackRect.top);
+            int thumbHeight = max(kProgramScrollbarThumbMinHeight, (trackHeight * visibleRows) / max(1, totalRows));
+            thumbHeight = min(trackHeight, thumbHeight);
+            int thumbTravel = max(0, trackHeight - thumbHeight);
+            int thumbTop = g_programScrollTrackRect.top;
+            if (maxScrollRows > 0)
+            {
+                thumbTop += (thumbTravel * g_programScrollRow) / maxScrollRows;
+            }
+            g_programScrollThumbRect = RECT{ g_programScrollTrackRect.left, thumbTop, g_programScrollTrackRect.right, thumbTop + thumbHeight };
+        }
+
+        int startIndex = g_programScrollRow * cols;
+        int visibleCount = min(count - startIndex, visibleRows * cols);
+        g_tileRects.resize(static_cast<size_t>(visibleCount));
+        g_closeRects.resize(static_cast<size_t>(visibleCount));
+        g_visibleProgramIndices.resize(static_cast<size_t>(visibleCount));
+
+        for (int i = 0; i < visibleCount; ++i)
+        {
+            int programIndex = startIndex + i;
+            int row = i / cols;
+            int col = i % cols;
+            int x = startX + (col * (tileSide + kGridGap));
+            int y = startY + (row * (tileSide + kGridGap));
+            g_tileRects[static_cast<size_t>(i)] = RECT{ x, y, x + tileSide, y + tileSide };
+            g_closeRects[static_cast<size_t>(i)] = RECT{
                 x + tileSide - kCloseButtonSize - 5,
                 y + 5,
                 x + tileSide - 5,
                 y + 5 + kCloseButtonSize
             };
+            g_visibleProgramIndices[static_cast<size_t>(i)] = programIndex;
         }
     }
 
@@ -2055,7 +2574,7 @@ namespace
         {
             if (PtInRect(&g_closeRects[i], point))
             {
-                return static_cast<int>(i);
+                return (i < g_visibleProgramIndices.size()) ? g_visibleProgramIndices[i] : -1;
             }
         }
 
@@ -2068,7 +2587,7 @@ namespace
         {
             if (PtInRect(&g_tileRects[i], point))
             {
-                return static_cast<int>(i);
+                return (i < g_visibleProgramIndices.size()) ? g_visibleProgramIndices[i] : -1;
             }
         }
 
@@ -2216,12 +2735,14 @@ namespace
 
     void LaunchSettings(HWND hwnd)
     {
+        PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC);
         ShellExecuteW(hwnd, L"open", L"ms-settings:", nullptr, nullptr, SW_SHOWNORMAL);
         HideStartMenu(hwnd);
     }
 
     void LaunchRunDialog(HWND hwnd)
     {
+        PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC);
         ShellExecuteW(hwnd, L"open", L"rundll32.exe", L"shell32.dll,#61", nullptr, SW_SHOWNORMAL);
         HideStartMenu(hwnd);
     }
@@ -2230,20 +2751,6 @@ namespace
     {
         ClearPrograms();
         g_programs = GetRunningPrograms();
-
-        int capacity = max(1, g_gridRows * g_gridCols);
-        if (static_cast<int>(g_programs.size()) > capacity)
-        {
-            for (size_t i = static_cast<size_t>(capacity); i < g_programs.size(); ++i)
-            {
-                if (g_programs[i].icon)
-                {
-                    DestroyIcon(g_programs[i].icon);
-                    g_programs[i].icon = nullptr;
-                }
-            }
-            g_programs.resize(static_cast<size_t>(capacity));
-        }
 
         g_hotIndex = -1;
         g_hotCloseIndex = -1;
@@ -2255,7 +2762,62 @@ namespace
         g_startMenuVisible = false;
         g_programsSubmenuVisible = false;
         g_hotStartMenuIndex = -1;
+        g_programScrollRow = 0;
         LayoutProgramTiles(hwnd);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void BeginLoadingSequence(HWND hwnd)
+    {
+        g_loadingVisible = true;
+        g_loadingStage = 0;
+        g_loadingProgress = 0;
+        g_loadingMessage = L"Preparing window resources...";
+        InvalidateRect(hwnd, nullptr, FALSE);
+        UpdateWindow(hwnd);
+        SetTimer(hwnd, kLoadingTimerId, kLoadingMs, nullptr);
+    }
+
+    void AdvanceLoadingSequence(HWND hwnd)
+    {
+        switch (g_loadingStage)
+        {
+        case 0:
+            g_loadingProgress = 25;
+            g_loadingMessage = L"Preparing interface...";
+            break;
+
+        case 1:
+            LoadStartMenuEntries();
+            g_loadingProgress = 50;
+            g_loadingMessage = L"Collecting Start Menu entries...";
+            break;
+
+        case 2:
+            UpdateSystemStats();
+            g_loadingProgress = 75;
+            g_loadingMessage = L"Sampling system stats...";
+            break;
+
+        case 3:
+            RefreshPrograms(hwnd);
+            LayoutControls(hwnd);
+            g_loadingProgress = 100;
+            g_loadingMessage = L"Finishing up...";
+            break;
+
+        default:
+            g_loadingVisible = false;
+            g_loadingProgress = 100;
+            g_loadingMessage.clear();
+            KillTimer(hwnd, kLoadingTimerId);
+            SetTimer(hwnd, kRefreshTimerId, kRefreshMs, nullptr);
+            SetTimer(hwnd, kStatsTimerId, kStatsMs, nullptr);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+
+        ++g_loadingStage;
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -2266,11 +2828,45 @@ namespace
         RECT client{};
         GetClientRect(hwnd, &client);
         UpdateStartButtonRect(client);
+        UpdateTitlebarMenuRect(client);
         if (g_startMenuVisible)
         {
             UpdateStartMenuLayout(hwnd);
         }
         InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void ScrollStartMenu(HWND hwnd, int direction)
+    {
+        if (!g_startMenuVisible || !g_programsSubmenuVisible || direction == 0)
+        {
+            return;
+        }
+
+        int previousScroll = g_startMenuScroll;
+        g_startMenuScroll = max(0, g_startMenuScroll + direction);
+        if (g_startMenuScroll != previousScroll)
+        {
+            UpdateStartMenuLayout(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+
+    void ScrollPrograms(HWND hwnd, int directionRows)
+    {
+        if (directionRows == 0 || g_programScrollMaxRows <= 0)
+        {
+            return;
+        }
+
+        int previousRow = g_programScrollRow;
+        g_programScrollRow = min(max(0, g_programScrollRow + directionRows), g_programScrollMaxRows);
+        if (g_programScrollRow != previousRow)
+        {
+            LayoutProgramTiles(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateAnimationTimer(hwnd);
+        }
     }
 }
 
@@ -2282,13 +2878,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         g_mainWindow = hwnd;
         LoadGridConfiguration();
         LoadStyleConfiguration();
-        LoadWindowsVersionInfo();
-        LoadStartMenuEntries();
-        UpdateSystemStats();
-        LayoutControls(hwnd);
-        RefreshPrograms(hwnd);
-        SetTimer(hwnd, kRefreshTimerId, kRefreshMs, nullptr);
-        SetTimer(hwnd, kStatsTimerId, kStatsMs, nullptr);
+        BeginLoadingSequence(hwnd);
         return 0;
 
     case WM_ERASEBKGND:
@@ -2319,6 +2909,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return 0;
 
     case WM_TIMER:
+        if (wParam == kLoadingTimerId)
+        {
+            if (g_loadingVisible)
+            {
+                AdvanceLoadingSequence(hwnd);
+            }
+            return 0;
+        }
+
         if (wParam == kRefreshTimerId)
         {
             // Do not refresh while any menu is open — RefreshPrograms resets
@@ -2347,20 +2946,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return 0;
 
     case WM_MOUSEMOVE:
+        if (g_loadingVisible)
+        {
+            return 0;
+        }
+
     {
         POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         if (g_startMenuVisible)
         {
             int hotStartIndex = -1;
-            bool overProgramsSubmenu = g_programsSubmenuVisible && PtInRect(&g_programsSubmenuRect, point);
             if (PtInRect(&g_startProgramsRect, point))
             {
                 hotStartIndex = -4;
-                if (!g_programsSubmenuVisible)
-                {
-                    g_programsSubmenuVisible = true;
-                    UpdateStartMenuLayout(hwnd);
-                }
             }
             else if (PtInRect(&g_startSettingsRect, point))
             {
@@ -2370,7 +2968,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             {
                 hotStartIndex = -3;
             }
-            else if (overProgramsSubmenu)
+            else if (g_programsSubmenuVisible && PtInRect(&g_programsSubmenuRect, point))
             {
                 hotStartIndex = HitTestStartMenuProgram(point);
             }
@@ -2430,8 +3028,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return 0;
 
     case WM_LBUTTONDOWN:
+        if (g_loadingVisible)
+        {
+            return 0;
+        }
+
     {
         POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        if (PtInRect(&g_titlebarMenuRect, point))
+        {
+            ShowTitlebarMenu(hwnd);
+            return 0;
+        }
         if (PtInRect(&g_startButtonRect, point))
         {
             ToggleStartMenu(hwnd);
@@ -2442,7 +3050,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         {
             if (PtInRect(&g_startProgramsRect, point))
             {
-                g_programsSubmenuVisible = true;
+                g_programsSubmenuVisible = !g_programsSubmenuVisible;
                 UpdateStartMenuLayout(hwnd);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -2499,6 +3107,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
 
     case WM_RBUTTONUP:
+        if (g_loadingVisible)
+        {
+            return 0;
+        }
+
     {
         POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         HideStartMenu(hwnd);
@@ -2516,18 +3129,51 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
 
     case WM_MOUSEWHEEL:
+        if (g_loadingVisible)
+        {
+            return 0;
+        }
+
+    {
+        POINT screenPoint{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        POINT clientPoint = screenPoint;
+        ScreenToClient(hwnd, &clientPoint);
+
         if (g_startMenuVisible && g_programsSubmenuVisible)
         {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            int direction = (delta > 0) ? -3 : 3;
-            g_startMenuScroll = max(0, g_startMenuScroll + direction);
-            UpdateStartMenuLayout(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
+            if (PtInRect(&g_programsSubmenuRect, clientPoint))
+            {
+                int direction = (delta > 0) ? -3 : 3;
+                ScrollStartMenu(hwnd, direction);
+                return 0;
+            }
+        }
+
+        if (!g_menuVisible && !g_startMenuVisible && g_programScrollMaxRows > 0)
+        {
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            RECT programArea{ kMargin, GridTop(), client.right - kMargin, FooterTop(client) };
+            if (PtInRect(&programArea, clientPoint))
+            {
+                int steps = GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
+                if (steps != 0)
+                {
+                    ScrollPrograms(hwnd, -steps);
+                    return 0;
+                }
+            }
         }
         break;
+    }
 
     case WM_LBUTTONUP:
+        if (g_loadingVisible)
+        {
+            return 0;
+        }
+
     {
         POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         int releasedCloseIndex = HitTestCloseButton(point);
@@ -2619,7 +3265,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
 
     DWORD windowStyle = WS_OVERLAPPEDWINDOW | WS_THICKFRAME | WS_MAXIMIZEBOX;
     DWORD windowExStyle = WS_EX_TOPMOST;
-    SIZE defaultClient = GridClientSize(kDefaultGridRows, kDefaultGridCols, kTargetTileSize);
+    SIZE defaultClient = GridClientSize(kDefaultGridRows, kDefaultGridCols, max(kMinTileSize, kDefaultIconSize + 48));
     SIZE defaultWindow = WindowSizeForClient(defaultClient, windowStyle, windowExStyle);
 
     HWND hwnd = CreateWindowExW(

@@ -2,6 +2,10 @@
 
 A pure Win32 Visual C++ program that shows running programs in a vertical bar.
 
+## Screenshot
+
+![SysBar loading screen](assets/screenshot.png)
+
 ## Open In Visual Studio
 
 1. Open [Win32SysBar.sln](Win32SysBar.sln) in Visual Studio 2022.
@@ -30,6 +34,7 @@ main.exe
 - `SYSBAR_SELECTED_TILE_COLOR`: pressed tile color as `R,G,B` or `#RRGGBB`.
 - `SYSBAR_TEXTURE_COLOR`: primary texture color as `R,G,B` or `#RRGGBB`.
 - `SYSBAR_TEXTURE_ACCENT_COLOR`: secondary texture color as `R,G,B` or `#RRGGBB`.
+- `SYSBAR_ICON_ONLY`: set to `1`, `true`, `yes`, or `on` to hide tile text and show icons only.
 
 ## Notes
 
@@ -39,4 +44,5 @@ main.exe
 - The app creates a narrow, top-most vertical window on the left side of the screen.
 - It refreshes the process list every 2 seconds.
 - Process names are deduplicated and sorted alphabetically.
+- The Start Menu's `Programs` item opens the submenu on click instead of hover.
 - The app uses a custom generated icon for the title bar and taskbar button.
